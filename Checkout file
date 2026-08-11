@@ -1,0 +1,461 @@
+import { useEffect, useState } from 'react';
+import { CheckCircle2, ArrowLeft, Truck, ShieldCheck, Loader2, AlertCircle, Smartphone, Wallet, Copy, Check } from 'lucide-react';
+import { Link, useRouter } from '@/lib/router';
+import { useCart } from '@/lib/cart';
+import { useAuth, displayPhone } from '@/lib/auth';
+import { supabase } from '@/lib/supabase';
+import { formatINR, generateOrderNumber } from '@/lib/utils';
+import { EmptyState } from '@/components/feedback';
+import { ProtectedRoute } from '@/components/ProtectedRoute';
+
+const FREE_SHIPPING_THRESHOLD = 2000;
+const SHIPPING_FLAT = 149;
+const STORE_UPI_ID = '8757388999@upi';
+const STORE_UPI_NAME = 'A TO Z STORE';
+const STORE_UPI_MOBILE = '8757388999';
+const STORE_BANK_ACCOUNT = '20100027763186';
+const STORE_BANK_IFSC = 'BDBL0001101';
+const STORE_BANK_NAME = 'Bandhan Bank';
+
+type PayMode = 'COD' | 'UPI';
+
+export function CheckoutPage() {
+  return (
+    <ProtectedRoute>
+      <CheckoutContent />
+    </ProtectedRoute>
+  );
+}
+
+function CheckoutContent() {
+  const { items, subtotal, savings, clear } = useCart();
+  const { navigate } = useRouter();
+  const { user, profile } = useAuth();
+
+  const [form, setForm] = useState({
+    customer_name: '',
+    customer_phone: '',
+    business_name: '',
+    delivery_address: '',
+    city: '',
+    state: '',
+    pincode: '',
+    payment_mode: 'UPI' as PayMode,
+    notes: '',
+  });
+  const [errors, setErrors] = useState<Record<string, string>>({});
+  const [submitting, setSubmitting] = useState(false);
+  const [serverError, setServerError] = useState<string | null>(null);
+  const [successOrderNumber, setSuccessOrderNumber] = useState<string | null>(null);
+  const [copiedField, setCopiedField] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!user) return;
+    setForm((f) => ({
+      ...f,
+      customer_name: profile?.full_name ?? f.customer_name,
+      customer_phone: profile?.phone ?? f.customer_phone,
+      business_name: profile?.business_name ?? f.business_name,
+      delivery_address: profile?.default_address ?? f.delivery_address,
+      city: profile?.city ?? f.city,
+      state: profile?.state ?? f.state,
+      pincode: profile?.pincode ?? f.pincode,
+    }));
+  }, [user, profile]);
+
+  const shipping = subtotal === 0 || subtotal >= FREE_SHIPPING_THRESHOLD ? 0 : SHIPPING_FLAT;
+  const total = subtotal + shipping;
+
+  const upiLink = `upi://pay?pa=${STORE_UPI_ID}&pn=${encodeURIComponent(STORE_UPI_NAME)}&am=${total}&cu=INR`;
+
+  if (successOrderNumber) {
+    const upi = form.payment_mode === 'UPI';
+    return (
+      <div className="container-app py-16 animate-fade-in">
+        <div className="mx-auto max-w-lg text-center">
+          <span className="mx-auto flex h-20 w-20 items-center justify-center rounded-full bg-emerald-100 text-emerald-600">
+            <CheckCircle2 className="h-10 w-10" />
+          </span>
+          <h1 className="mt-6 text-3xl font-extrabold tracking-tight text-ink-950">Order placed!</h1>
+          <p className="mt-3 text-ink-600">
+            Thank you, {form.customer_name.split(' ')[0] || 'there'}. Your wholesale order has been
+            received and is being processed.
+          </p>
+          <div className="card mt-8 p-6 text-left">
+            <div className="flex items-center justify-between">
+              <span className="text-sm text-ink-500">Order number</span>
+              <span className="text-lg font-bold text-brand-700">{successOrderNumber}</span>
+            </div>
+            <div className="my-4 h-px bg-ink-100" />
+            <div className="space-y-2 text-sm">
+              <Row label="Items" value={`${items.length} ${items.length === 1 ? 'product' : 'products'}`} />
+              <Row label="Subtotal" value={formatINR(subtotal)} />
+              {savings > 0 && <Row label="You saved" value={`- ${formatINR(savings)}`} accent />}
+              <Row label="Shipping" value={shipping === 0 ? 'FREE' : formatINR(shipping)} />
+              <div className="my-3 h-px bg-ink-100" />
+              <div className="flex items-center justify-between">
+                <span className="text-base font-bold text-ink-950">Total</span>
+                <span className="text-base font-bold text-ink-950">{formatINR(total)}</span>
+              </div>
+            </div>
+            <div className="mt-4 rounded-xl bg-ink-50 p-3 text-sm text-ink-600">
+              <p className="flex items-center gap-2 font-medium text-ink-900">
+                <Truck className="h-4 w-4 text-brand-600" />
+                {upi ? 'UPI Payment' : 'Cash on Delivery'}
+              </p>
+              <p className="mt-1 text-xs">Expected delivery in 2-4 business days.</p>
+            </div>
+          </div>
+          <div className="mt-8 flex flex-col gap-3 sm:flex-row sm:justify-center">
+            <Link to="/orders" className="btn btn-primary">
+              View my orders
+            </Link>
+            <Link to="/catalog" className="btn btn-secondary">Continue shopping</Link>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (items.length === 0) {
+    return (
+      <div className="container-app py-16 animate-fade-in">
+        <EmptyState
+          title="Your cart is empty"
+          description="Add some wholesale products to your cart before checking out."
+          action={<Link to="/catalog" className="btn btn-primary">Browse catalog</Link>}
+        />
+      </div>
+    );
+  }
+
+  const set = (key: keyof typeof form, value: string) => {
+    setForm((f) => ({ ...f, [key]: value }));
+    setErrors((e) => ({ ...e, [key]: '' }));
+  };
+
+  const validate = (): boolean => {
+    const e: Record<string, string> = {};
+    if (!form.customer_name.trim()) e.customer_name = 'Name is required';
+    if (!/^[6-9]\d{9}$/.test(form.customer_phone.replace(/\s/g, '')))
+      e.customer_phone = 'Enter a valid 10-digit mobile number';
+    if (!form.delivery_address.trim()) e.delivery_address = 'Address is required';
+    if (!form.city.trim()) e.city = 'City is required';
+    if (!form.state.trim()) e.state = 'State is required';
+    if (!/^\d{6}$/.test(form.pincode)) e.pincode = 'Enter a valid 6-digit pincode';
+    setErrors(e);
+    return Object.keys(e).length === 0;
+  };
+
+  const createOrder = async () => {
+    const orderNumber = generateOrderNumber();
+    const { data: order, error: orderError } = await supabase
+      .from('orders')
+      .insert({
+        order_number: orderNumber,
+        customer_name: form.customer_name.trim(),
+        customer_phone: form.customer_phone.replace(/\s/g, ''),
+        business_name: form.business_name.trim() || null,
+        delivery_address: form.delivery_address.trim(),
+        city: form.city.trim(),
+        state: form.state.trim(),
+        pincode: form.pincode.trim(),
+        payment_mode: form.payment_mode === 'COD' ? 'COD' : 'Prepaid',
+        payment_status: 'Pending',
+        subtotal,
+        discount: savings,
+        shipping,
+        total,
+        status: 'Placed',
+        notes: form.notes.trim() || null,
+      })
+      .select()
+      .single();
+
+    if (orderError) throw orderError;
+    if (!order) throw new Error('Order could not be created');
+
+    const lineItems = items.map((i) => ({
+      order_id: order.id,
+      product_id: i.productId,
+      product_name: i.name,
+      pack_size: i.packSize,
+      unit: i.unit,
+      wholesale_price: i.wholesalePrice,
+      mrp: i.mrp,
+      quantity: i.quantity,
+      line_total: i.wholesalePrice * i.quantity,
+    }));
+
+    const { error: itemsError } = await supabase.from('order_items').insert(lineItems);
+    if (itemsError) throw itemsError;
+
+    return { order, orderNumber };
+  };
+
+  const onPlaceOrder = async (ev: React.FormEvent) => {
+    ev.preventDefault();
+    setServerError(null);
+    if (!validate()) return;
+    setSubmitting(true);
+    try {
+      const { orderNumber } = await createOrder();
+      setSuccessOrderNumber(orderNumber);
+      clear();
+    } catch (err) {
+      setServerError(
+        err instanceof Error
+          ? `Couldn't place your order: ${err.message}`
+          : 'Something went wrong while placing your order. Please try again.',
+      );
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const copyText = (text: string, field: string) => {
+    navigator.clipboard?.writeText(text);
+    setCopiedField(field);
+    setTimeout(() => setCopiedField(null), 2000);
+  };
+
+  // ============ DETAILS FORM ============
+  return (
+    <div className="container-app py-8 animate-fade-in">
+      <Link to="/catalog" className="mb-5 inline-flex items-center gap-1.5 text-sm font-medium text-ink-500 hover:text-brand-700">
+        <ArrowLeft className="h-4 w-4" />
+        Continue shopping
+      </Link>
+
+      <h1 className="text-2xl font-extrabold tracking-tight text-ink-950 sm:text-3xl">Checkout</h1>
+      <p className="mt-1 text-sm text-ink-500">Enter your delivery details to place this wholesale order.</p>
+
+      <form onSubmit={onPlaceOrder} className="mt-8 grid gap-8 lg:grid-cols-[1fr_400px]">
+        <div className="space-y-6">
+          <section className="card p-6">
+            <h2 className="mb-4 text-base font-bold text-ink-950">Contact details</h2>
+            <div className="grid gap-4 sm:grid-cols-2">
+              <Field label="Full name" required error={errors.customer_name}>
+                <input className="input" value={form.customer_name} onChange={(e) => set('customer_name', e.target.value)} placeholder="Rajesh Kumar" />
+              </Field>
+              <Field label="Mobile number" required error={errors.customer_phone}>
+                <input className="input" inputMode="numeric" maxLength={10} value={form.customer_phone} onChange={(e) => set('customer_phone', e.target.value.replace(/[^0-9]/g, ''))} placeholder="9876543210" />
+              </Field>
+              <Field label="Business / shop name" error={errors.business_name}>
+                <input className="input" value={form.business_name} onChange={(e) => set('business_name', e.target.value)} placeholder="Kumar Provision Store" />
+              </Field>
+              <Field label="Mobile number (linked to your account)">
+                <input className="input bg-ink-50 text-ink-500" type="tel" value={displayPhone(form.customer_phone)} readOnly disabled />
+              </Field>
+            </div>
+          </section>
+
+          <section className="card p-6">
+            <h2 className="mb-4 text-base font-bold text-ink-950">Delivery address</h2>
+            <div className="space-y-4">
+              <Field label="Street address" required error={errors.delivery_address}>
+                <textarea className="input min-h-20 resize-y" value={form.delivery_address} onChange={(e) => set('delivery_address', e.target.value)} placeholder="Shop no, building, street, area" />
+              </Field>
+              <div className="grid gap-4 sm:grid-cols-3">
+                <Field label="City" required error={errors.city}>
+                  <input className="input" value={form.city} onChange={(e) => set('city', e.target.value)} placeholder="Lucknow" />
+                </Field>
+                <Field label="State" required error={errors.state}>
+                  <input className="input" value={form.state} onChange={(e) => set('state', e.target.value)} placeholder="Uttar Pradesh" />
+                </Field>
+                <Field label="Pincode" required error={errors.pincode}>
+                  <input className="input" inputMode="numeric" maxLength={6} value={form.pincode} onChange={(e) => set('pincode', e.target.value.replace(/[^0-9]/g, ''))} placeholder="226001" />
+                </Field>
+              </div>
+              <Field label="Order notes (optional)">
+                <textarea className="input min-h-16 resize-y" value={form.notes} onChange={(e) => set('notes', e.target.value)} placeholder="Any delivery instructions…" />
+              </Field>
+            </div>
+          </section>
+
+          <section className="card p-6">
+            <h2 className="mb-4 text-base font-bold text-ink-950">Payment method</h2>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <PaymentOption
+                active={form.payment_mode === 'UPI'}
+                onClick={() => set('payment_mode', 'UPI')}
+                title="UPI / Bank Transfer"
+                desc="Pay online via UPI or bank account"
+                icon={<Smartphone className="h-5 w-5" />}
+                badge="Recommended"
+              />
+              <PaymentOption
+                active={form.payment_mode === 'COD'}
+                onClick={() => set('payment_mode', 'COD')}
+                title="Cash on Delivery"
+                desc="Pay when your order arrives"
+                icon={<Wallet className="h-5 w-5" />}
+              />
+            </div>
+
+            {form.payment_mode === 'UPI' && (
+              <div className="mt-4 rounded-xl border border-brand-200 bg-brand-50/50 p-4">
+                <p className="text-xs font-semibold text-ink-700">Pay to any of these after placing your order:</p>
+                <div className="mt-3 space-y-2.5">
+                  <CopyRow label="UPI ID" value={STORE_UPI_ID} copied={copiedField === 'upi'} onCopy={() => copyText(STORE_UPI_ID, 'upi')} />
+                  <CopyRow label="Mobile No." value={STORE_UPI_MOBILE} copied={copiedField === 'mobile'} onCopy={() => copyText(STORE_UPI_MOBILE, 'mobile')} />
+                  <div className="h-px bg-brand-200/60" />
+                  <CopyRow label="Account No." value={STORE_BANK_ACCOUNT} copied={copiedField === 'account'} onCopy={() => copyText(STORE_BANK_ACCOUNT, 'account')} />
+                  <CopyRow label="IFSC Code" value={STORE_BANK_IFSC} copied={copiedField === 'ifsc'} onCopy={() => copyText(STORE_BANK_IFSC, 'ifsc')} />
+                  <CopyRow label="Bank Name" value={STORE_BANK_NAME} copied={copiedField === 'bank'} onCopy={() => copyText(STORE_BANK_NAME, 'bank')} />
+                </div>
+                <a href={upiLink} className="btn btn-primary btn-lg mt-4 w-full sm:hidden">
+                  <Smartphone className="h-5 w-5" />
+                  Open UPI App
+                </a>
+                <p className="mt-3 text-xs text-ink-500">Your order will be placed as <span className="font-semibold text-ink-700">Payment Pending</span>. We'll verify your payment and mark it paid once received.</p>
+              </div>
+            )}
+          </section>
+        </div>
+
+        {/* summary */}
+        <aside className="lg:sticky lg:top-40 lg:self-start">
+          <div className="card p-6">
+            <h2 className="mb-4 text-base font-bold text-ink-950">Order summary</h2>
+            <ul className="max-h-64 space-y-3 overflow-y-auto pr-1">
+              {items.map((i) => (
+                <li key={i.productId} className="flex gap-3">
+                  <img src={i.imageUrl} alt={i.name} className="h-14 w-14 rounded-lg object-cover ring-1 ring-ink-200/60" />
+                  <div className="min-w-0 flex-1">
+                    <p className="line-clamp-1 text-sm font-semibold text-ink-950">{i.name}</p>
+                    <p className="text-xs text-ink-500">{i.packSize} &middot; qty {i.quantity}</p>
+                  </div>
+                  <p className="text-sm font-semibold text-ink-950">{formatINR(i.wholesalePrice * i.quantity)}</p>
+                </li>
+              ))}
+            </ul>
+            <div className="my-4 h-px bg-ink-100" />
+            <div className="space-y-1.5 text-sm">
+              <Row label="Subtotal" value={formatINR(subtotal)} />
+              {savings > 0 && <Row label="You save" value={`- ${formatINR(savings)}`} accent />}
+              <Row label="Shipping" value={shipping === 0 ? 'FREE' : formatINR(shipping)} />
+              <div className="my-3 h-px bg-ink-100" />
+              <div className="flex items-center justify-between">
+                <span className="text-base font-bold text-ink-950">Total</span>
+                <span className="text-base font-bold text-ink-950">{formatINR(total)}</span>
+              </div>
+            </div>
+
+            {serverError && (
+              <div className="mt-4 flex items-start gap-2 rounded-xl bg-red-50 p-3 text-sm text-red-700">
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                <span>{serverError}</span>
+              </div>
+            )}
+
+            <button type="submit" disabled={submitting} className="btn btn-primary btn-lg mt-5 w-full">
+              {submitting ? (
+                <>
+                  <Loader2 className="h-5 w-5 animate-spin" />
+                  Processing…
+                </>
+              ) : (
+                <>Place order &middot; {formatINR(total)}</>
+              )}
+            </button>
+            <p className="mt-3 flex items-center justify-center gap-1.5 text-xs text-ink-400">
+              <ShieldCheck className="h-3.5 w-3.5" />
+              Secure checkout &middot; your data is protected
+            </p>
+          </div>
+        </aside>
+      </form>
+    </div>
+  );
+}
+
+function Field({
+  label,
+  required,
+  error,
+  children,
+}: {
+  label: string;
+  required?: boolean;
+  error?: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <div>
+      <label className="label">
+        {label}
+        {required && <span className="ml-0.5 text-brand-600">*</span>}
+      </label>
+      {children}
+      {error && <p className="mt-1 text-xs font-medium text-red-600">{error}</p>}
+    </div>
+  );
+}
+
+function PaymentOption({
+  active,
+  onClick,
+  title,
+  desc,
+  icon,
+  badge,
+}: {
+  active: boolean;
+  onClick: () => void;
+  title: string;
+  desc: string;
+  icon?: React.ReactNode;
+  badge?: string;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className={`flex items-start gap-3 rounded-xl border p-4 text-left transition-all ${
+        active ? 'border-brand-500 bg-brand-50 ring-2 ring-brand-500/30' : 'border-ink-200 hover:border-ink-300'
+      }`}
+    >
+      {icon && (
+        <span className={`mt-0.5 flex h-9 w-9 items-center justify-center rounded-lg ${active ? 'bg-brand-600 text-white' : 'bg-ink-100 text-ink-500'}`}>
+          {icon}
+        </span>
+      )}
+      <div>
+        <div className="flex items-center gap-2">
+          <p className="text-sm font-semibold text-ink-950">{title}</p>
+          {badge && (
+            <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-700">
+              {badge}
+            </span>
+          )}
+        </div>
+        <p className="text-xs text-ink-500">{desc}</p>
+      </div>
+    </button>
+  );
+}
+
+function Row({ label, value, accent }: { label: string; value: string; accent?: boolean }) {
+  return (
+    <div className="flex items-center justify-between">
+      <span className="text-ink-500">{label}</span>
+      <span className={accent ? 'font-semibold text-emerald-600' : 'text-ink-900'}>{value}</span>
+    </div>
+  );
+}
+
+function CopyRow({ label, value, copied, onCopy }: { label: string; value: string; copied: boolean; onCopy: () => void }) {
+  return (
+    <div className="flex items-center justify-between gap-2">
+      <div className="min-w-0">
+        <p className="text-xs text-ink-500">{label}</p>
+        <p className="truncate text-sm font-semibold text-ink-950">{value}</p>
+      </div>
+      <button type="button" onClick={onCopy} className="btn btn-secondary shrink-0 px-2.5 py-1.5 text-xs">
+        {copied ? <Check className="h-3.5 w-3.5 text-emerald-600" /> : <Copy className="h-3.5 w-3.5" />}
+        {copied ? 'Copied' : 'Copy'}
+      </button>
+    </div>
+  );
+}
